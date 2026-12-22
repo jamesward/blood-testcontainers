@@ -1,0 +1,35 @@
+namespace testcontainers.wire
+
+test "a create body uses Docker's keys and leaves out empty fields" {
+    let ports: Map<str, Vec<testcontainers.wire.PortBinding>> = Map.new()
+    ports.insert("80/tcp", [testcontainers.wire.PortBinding { host_ip: "127.0.0.1" }])
+    let exposed: Map<str, testcontainers.wire.Empty> = Map.new()
+    exposed.insert("80/tcp", testcontainers.wire.Empty {})
+    let body = testcontainers.wire.Create {
+        image: "nginx:latest",
+        exposed_ports: exposed,
+        host_config: testcontainers.wire.HostConfig { port_bindings: ports },
+    }
+    let want = "{\"Image\":\"nginx:latest\",\"ExposedPorts\":{\"80/tcp\":{}},\"HostConfig\":{\"PortBindings\":{\"80/tcp\":[{\"HostIp\":\"127.0.0.1\",\"HostPort\":\"\"}]}}}"
+    assert std.json.encode(body) == want
+}
+
+test "an inspect body decodes published ports and skips unknown keys" {
+    let text = "{\"Id\":\"abc\",\"Name\":\"/x\",\"State\":{\"Running\":true,\"ExitCode\":0,\"Status\":\"running\"},\"NetworkSettings\":{\"Ports\":{\"80/tcp\":[{\"HostIp\":\"127.0.0.1\",\"HostPort\":\"32768\"}],\"81/tcp\":null}}}"
+    let got = std.json.decode<testcontainers.wire.Inspect>(text)?
+    assert got.id == "abc"
+    assert got.state.running
+    let .Some(bound) = got.network_settings.ports.get_cloned("80/tcp") else { return assert false }
+    let .Some(list) = bound else { return assert false }
+    assert list[0].host_port == "32768"
+    let .Some(unbound) = got.network_settings.ports.get_cloned("81/tcp") else { return assert false }
+    assert unbound.is_none()
+}
+
+test "a progress line carries an error or an image id" {
+    let e = std.json.decode<testcontainers.wire.Progress>("{\"errorDetail\":{\"message\":\"nope\"},\"error\":\"nope\"}")?
+    assert e.error == "nope"
+    let a = std.json.decode<testcontainers.wire.Progress>("{\"aux\":{\"ID\":\"sha256:1\"}}")?
+    let .Some(aux) = a.aux else { return assert false }
+    assert aux.id == "sha256:1"
+}

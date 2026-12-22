@@ -1,0 +1,127 @@
+/// Docker Engine API bodies, as `@derive(std.Json)` types. Docker spells most keys in
+/// PascalCase; error bodies and progress streams use lower case.
+namespace testcontainers.wire
+
+/// An empty JSON object, as Docker's `ExposedPorts` values want.
+@derive(std.Json, Copy)
+pub struct testcontainers.wire.Empty {}
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+pub struct testcontainers.wire.PortBinding {
+    @std.Json(rename: "HostIp") pub host_ip: str = ""
+    pub host_port: str = ""
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+pub struct testcontainers.wire.HostConfig {
+    @std.Json(omit_empty: true) pub network_mode: str = ""
+    @std.Json(omit_empty: true) pub port_bindings: Map<str, Vec<testcontainers.wire.PortBinding>> = Map.new()
+}
+
+/// `POST /containers/create`.
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+pub struct testcontainers.wire.Create {
+    pub image: str
+    @std.Json(omit_empty: true) pub cmd: Vec<str> = []
+    @std.Json(omit_empty: true) pub env: Vec<str> = []
+    @std.Json(omit_empty: true) pub labels: Map<str, str> = Map.new()
+    @std.Json(omit_empty: true) pub exposed_ports: Map<str, testcontainers.wire.Empty> = Map.new()
+    pub host_config: testcontainers.wire.HostConfig
+}
+
+/// The answer to a create (container or exec).
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+pub struct testcontainers.wire.Created {
+    pub id: str
+}
+
+@derive(std.Json, Copy)
+@std.Json(rename_all: "PascalCase")
+pub struct testcontainers.wire.State {
+    pub running: bool = false
+    pub exit_code: i64 = 0
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+pub struct testcontainers.wire.NetworkSettings {
+    @std.Json(omit_empty: true) pub ports: Map<str, Option<Vec<testcontainers.wire.PortBinding>>> = Map.new()
+}
+
+/// `GET /containers/{id}/json`, the parts this library reads.
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+pub struct testcontainers.wire.Inspect {
+    pub id: str
+    pub state: testcontainers.wire.State
+    pub network_settings: testcontainers.wire.NetworkSettings
+}
+
+/// One entry of `GET /containers/json`.
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+pub struct testcontainers.wire.Listed {
+    pub id: str
+    @std.Json(omit_empty: true) pub labels: Map<str, str> = Map.new()
+}
+
+/// `POST /containers/{id}/wait`.
+@derive(std.Json, Copy)
+@std.Json(rename_all: "PascalCase")
+pub struct testcontainers.wire.Waited {
+    pub status_code: i64
+}
+
+/// `POST /containers/{id}/exec`.
+@derive(std.Json)
+@std.Json(rename_all: "PascalCase")
+pub struct testcontainers.wire.ExecCreate {
+    pub attach_stdout: bool = true
+    pub attach_stderr: bool = true
+    pub cmd: Vec<str>
+}
+
+/// `POST /exec/{id}/start`.
+@derive(std.Json, Copy)
+@std.Json(rename_all: "PascalCase")
+pub struct testcontainers.wire.ExecStart {
+    pub detach: bool = false
+    pub tty: bool = false
+}
+
+/// `GET /exec/{id}/json`, the parts this library reads.
+@derive(std.Json, Copy)
+@std.Json(rename_all: "PascalCase")
+pub struct testcontainers.wire.ExecInspect {
+    pub running: bool = false
+    pub exit_code: i64 = 0
+}
+
+/// An error body: `{"message": "..."}`.
+@derive(std.Json)
+pub struct testcontainers.wire.Message {
+    @std.Json(omit_empty: true) pub message: str = ""
+}
+
+@derive(std.Json)
+pub struct testcontainers.wire.Aux {
+    @std.Json(rename: "ID", omit_empty: true) pub id: str = ""
+}
+
+/// One line of a pull or build progress stream.
+@derive(std.Json)
+pub struct testcontainers.wire.Progress {
+    @std.Json(omit_empty: true) pub error: str = ""
+    @std.Json(omit_empty: true) pub stream: str = ""
+    @std.Json(omit_empty: true) pub aux: Option<testcontainers.wire.Aux> = .None
+}
+
+/// The `filters` query of `GET /containers/json`.
+@derive(std.Json)
+pub struct testcontainers.wire.LabelFilter {
+    pub label: Vec<str>
+}

@@ -1,0 +1,345 @@
+/// Containers for tests: start one from a `testcontainers.Spec`, wait until it's ready, use it,
+/// and remove it. Every container carries the starting process's id as a label, so a later
+/// `start` removes containers whose process has died without cleaning up.
+namespace testcontainers
+
+/// The label naming the process that started a container.
+pub const testcontainers.PID_LABEL: str = "org.testcontainers.blood.pid"
+
+/// How a container joins the network.
+@derive(Copy, Eq, std.Show)
+pub enum testcontainers.Network {
+    /// Docker's default bridge; `Spec.ports` are published on `127.0.0.1` at random ports.
+    Bridge
+    /// The host's network namespace (Linux): the container reaches the host's `localhost`,
+    /// and its ports are the host's ports.
+    Host
+}
+
+/// When `start` considers a container ready.
+pub enum testcontainers.Wait {
+    /// As soon as it's started.
+    Started
+    /// When `text` appears in its stdout or stderr.
+    Log { text: str, timeout_ms: u64 = 60_000 }
+    /// When `port` accepts a TCP connection on the host. Through Docker's bridge proxy, a
+    /// published port can accept before the program in the container listens; prefer `Log`
+    /// when the program prints a ready line.
+    Port { port: u16, timeout_ms: u64 = 60_000 }
+}
+
+/// When `start` pulls the image.
+@derive(Copy, Eq)
+pub enum testcontainers.Pull {
+    /// Only when it isn't present locally.
+    IfMissing
+    Always
+    Never
+}
+
+/// What to run.
+pub struct testcontainers.Spec {
+    pub image: str
+    /// Replaces the image's `CMD`.
+    pub cmd: Vec<str> = []
+    /// `NAME=value` entries.
+    pub env: Vec<str> = []
+    /// Container TCP ports to publish (ignored on `Network.Host`).
+    pub ports: Vec<u16> = []
+    pub network: testcontainers.Network = .Bridge
+    pub wait: testcontainers.Wait = .Started
+    pub pull: testcontainers.Pull = .IfMissing
+}
+
+/// A started container.
+pub struct testcontainers.Container {
+    pub id: str
+    pub network: testcontainers.Network
+    /// Container port to host port.
+    priv ports: Map<u16, u16>
+}
+
+/// What a container wrote, split by stream.
+@derive(Eq, std.Show)
+pub struct testcontainers.Logs {
+    pub stdout: str
+    pub stderr: str
+}
+
+/// The result of `Container.exec`.
+@derive(Eq, std.Show)
+pub struct testcontainers.ExecResult {
+    pub code: i64
+    pub stdout: str
+    pub stderr: str
+}
+
+/// The host to connect to for a published port.
+pub fn testcontainers.Container.host(_c: testcontainers.Container) -> str { "127.0.0.1" }
+
+/// The host port for container `port`: the port itself on `Network.Host`, else the published
+/// one. Fails `NoPort` when `port` isn't in `Spec.ports`.
+pub fn testcontainers.Container.host_port(c: testcontainers.Container, port: u16) -> u16 fails { testcontainers.Error } {
+    if c.network is .Host { return port }
+    c.ports.lookup(port) ?? fail .NoPort { port }
+}
+
+/// Whether a Docker daemon answers on the configured socket.
+pub fn testcontainers.available() -> bool needs { testcontainers.Engine } {
+    // Any failure means there's no usable daemon, which is the answer.
+    let r = try testcontainers.Engine.call(testcontainers.Call { method: .Get, path: "/_ping", timeout_ms: 5_000 })
+    r is .Ok(reply) && reply.status == 200
+}
+
+/// Pulls the image if `spec.pull` asks for it, creates and starts the container, and waits
+/// until `spec.wait` says it's ready. A container that fails to become ready is removed.
+pub fn testcontainers.start(spec: testcontainers.Spec) -> testcontainers.Container needs { testcontainers.Engine, std.sys.Clock, std.sys.Net, std.sys.Process } fails { testcontainers.Error } {
+    testcontainers.reap()?
+    ensure_image(spec.image, spec.pull)?
+    let body = testcontainers.create_body(spec, std.sys.Process.pid())
+    let created = decode_reply<testcontainers.wire.Created>(send(testcontainers.Call {
+        method: .Post,
+        path: "/containers/create",
+        body: .Json(std.json.encode(body)),
+    })?)?
+    let id = created.id
+    errdefer remove_id_quiet(id)
+    let _ = send(testcontainers.Call { method: .Post, path: "/containers/${id}/start" })?
+    let c = inspect(id, spec.network)?
+    wait_ready(c, spec.wait)?
+    c
+}
+
+/// Starts `spec`, passes the container to `body` and removes it when `body` returns or fails.
+pub fn testcontainers.with_container<R>(spec: testcontainers.Spec, body: testcontainers.Container -> R fails E) -> R needs { testcontainers.Engine, std.sys.Clock, std.sys.Net, std.sys.Process } fails { testcontainers.Error, E } {
+    let c = testcontainers.start(spec)?
+    defer remove_id_quiet(c.id)
+    body(c)?
+}
+
+/// Everything the container has written so far.
+pub fn testcontainers.Container.logs(c: testcontainers.Container) -> testcontainers.Logs needs { testcontainers.Engine } fails { testcontainers.Error } {
+    let r = send(testcontainers.Call { method: .Get, path: "/containers/${c.id}/logs?stdout=1&stderr=1" })?
+    testcontainers.demux(r.body)
+}
+
+/// Waits up to `timeout_ms` (`0`: forever) for the container to stop, and returns its exit code.
+pub fn testcontainers.Container.wait(c: testcontainers.Container, timeout_ms: u64) -> i64 needs { testcontainers.Engine } fails { testcontainers.Error } {
+    let r = send(testcontainers.Call { method: .Post, path: "/containers/${c.id}/wait", timeout_ms })?
+    decode_reply<testcontainers.wire.Waited>(r)?.status_code
+}
+
+/// Runs `cmd` in the container and returns its exit code and output.
+pub fn testcontainers.Container.exec(c: testcontainers.Container, cmd: Vec<str>) -> testcontainers.ExecResult needs { testcontainers.Engine } fails { testcontainers.Error } {
+    let created = decode_reply<testcontainers.wire.Created>(send(testcontainers.Call {
+        method: .Post,
+        path: "/containers/${c.id}/exec",
+        body: .Json(std.json.encode(testcontainers.wire.ExecCreate { cmd: cmd.clone() })),
+    })?)?
+    let out = send(testcontainers.Call {
+        method: .Post,
+        path: "/exec/${created.id}/start",
+        body: .Json(std.json.encode(testcontainers.wire.ExecStart {})),
+        timeout_ms: 0,
+    })?
+    let logs = testcontainers.demux(out.body)
+    let done = decode_reply<testcontainers.wire.ExecInspect>(send(testcontainers.Call {
+        method: .Get,
+        path: "/exec/${created.id}/json",
+    })?)?
+    testcontainers.ExecResult { code: done.exit_code, stdout: logs.stdout, stderr: logs.stderr }
+}
+
+/// Stops the container, giving it `timeout_s` seconds before Docker kills it.
+pub fn testcontainers.Container.stop(c: testcontainers.Container, timeout_s: u64) needs { testcontainers.Engine } fails { testcontainers.Error } {
+    let r = testcontainers.Engine.call(testcontainers.Call {
+        method: .Post,
+        path: "/containers/${c.id}/stop?t=${timeout_s}",
+        timeout_ms: (timeout_s + 30) * 1000,
+    })?
+    // 304: already stopped.
+    if r.status >= 400 { fail .Api { status: r.status, message: message_of(r.body) } }
+}
+
+/// Removes the container and its anonymous volumes, stopping it first if it runs.
+pub fn testcontainers.remove(move c: testcontainers.Container) needs { testcontainers.Engine } fails { testcontainers.Error } {
+    remove_id(c.id)?
+}
+
+/// Removes containers labelled with a process that no longer runs.
+pub fn testcontainers.reap() needs { testcontainers.Engine, std.sys.Process } fails { testcontainers.Error } {
+    let filters = std.json.encode(testcontainers.wire.LabelFilter { label: [testcontainers.PID_LABEL] })
+    let q = ""
+    std.enc.push_percent(mut q, filters, .Component)
+    let r = send(testcontainers.Call { method: .Get, path: "/containers/json?all=1&filters=${q}" })?
+    let listed = decode_reply<Vec<testcontainers.wire.Listed>>(r)?
+    let me = std.sys.Process.pid().to_u64()
+    for item in listed {
+        let .Some(text) = item.labels.get_view(testcontainers.PID_LABEL) else { continue }
+        let pid = std.num.parse_u64(text) ?? 0
+        if pid == 0 || pid == me || process_alive(pid) { continue }
+        remove_id_quiet(item.id)
+    }
+}
+
+/// The create body for `spec`, labelled with process `pid`.
+pub fn testcontainers.create_body(spec: testcontainers.Spec, pid: u32) -> testcontainers.wire.Create {
+    let labels: Map<str, str> = Map.new()
+    labels.insert("org.testcontainers", "true")
+    labels.insert(testcontainers.PID_LABEL.clone(), "${pid}")
+    let exposed: Map<str, testcontainers.wire.Empty> = Map.new()
+    let bindings: Map<str, Vec<testcontainers.wire.PortBinding>> = Map.new()
+    let mode = ""
+    if spec.network is .Host {
+        mode = "host"
+    } else {
+        for p in spec.ports {
+            exposed.insert("${p}/tcp", testcontainers.wire.Empty {})
+            bindings.insert("${p}/tcp", [testcontainers.wire.PortBinding { host_ip: "127.0.0.1" }])
+        }
+    }
+    testcontainers.wire.Create {
+        image: spec.image.clone(),
+        cmd: spec.cmd.clone(),
+        env: spec.env.clone(),
+        labels,
+        exposed_ports: exposed,
+        host_config: testcontainers.wire.HostConfig { network_mode: mode, port_bindings: bindings },
+    }
+}
+
+/// Splits Docker's multiplexed log stream (an 8-byte header per frame: the stream, three zero
+/// bytes and a big-endian length) into stdout and stderr. Input that isn't framed, as from a
+/// container with a TTY, is all stdout.
+pub fn testcontainers.demux(raw: [u8]) -> testcontainers.Logs {
+    if !is_framed(raw) {
+        return testcontainers.Logs { stdout: std.text.from_utf8_lossy(raw), stderr: "" }
+    }
+    let out = std.bytes.Bytes.new()
+    let err = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i + 8 <= raw.len() {
+        let size = (raw[i + 4].to_u64() << 24) | (raw[i + 5].to_u64() << 16) | (raw[i + 6].to_u64() << 8) | raw[i + 7].to_u64()
+        let start = i + 8
+        let end = std.num.min(start + size, raw.len())
+        if raw[i] == 2 { err.push_bytes(raw[start..end]) } else { out.push_bytes(raw[start..end]) }
+        i = end
+    }
+    testcontainers.Logs { stdout: std.text.from_utf8_lossy(out.view_of()), stderr: std.text.from_utf8_lossy(err.view_of()) }
+}
+
+/// Whether `raw` starts with a plausible multiplexed-stream header.
+priv fn testcontainers.is_framed(raw: [u8]) -> bool {
+    if raw.len() < 8 { return false }
+    raw[0] <= 2 && raw[1] == 0 && raw[2] == 0 && raw[3] == 0
+}
+
+priv fn testcontainers.process_alive(pid: u64) -> bool needs { std.sys.Process } {
+    try {
+        std.sys.Process.kill(pid, 0)?
+        true
+    } catch {
+        std.os.Errno { code } => code != std.os.ESRCH,
+    }
+}
+
+priv fn testcontainers.inspect(id: str, network: testcontainers.Network) -> testcontainers.Container needs { testcontainers.Engine } fails { testcontainers.Error } {
+    let info = inspect_raw(id)?
+    let ports: Map<u16, u16> = Map.new()
+    info.network_settings.ports.for_each { key, bound =>
+        let .Some(list) = bound else { return }
+        let .Some(first) = list.get_view(0) else { return }
+        let slash = key.find("/") ?? key.len()
+        let inner = std.num.parse_u64(key[0..slash]) ?? 0
+        let outer = std.num.parse_u64(first.host_port) ?? 0
+        if inner > 0 && outer > 0 { ports.insert(inner.to_u16(), outer.to_u16()) }
+    }
+    testcontainers.Container { id: id.clone(), network, ports }
+}
+
+priv fn testcontainers.inspect_raw(id: str) -> testcontainers.wire.Inspect needs { testcontainers.Engine } fails { testcontainers.Error } {
+    let r = send(testcontainers.Call { method: .Get, path: "/containers/${id}/json" })?
+    decode_reply<testcontainers.wire.Inspect>(r)?
+}
+
+priv fn testcontainers.wait_ready(c: testcontainers.Container, w: testcontainers.Wait) needs { testcontainers.Engine, std.sys.Clock, std.sys.Net } fails { testcontainers.Error } {
+    match w {
+        .Started => (),
+        .Log { text, timeout_ms } => wait_log(c, text, timeout_ms)?,
+        .Port { port, timeout_ms } => wait_port(c, port, timeout_ms)?,
+    }
+}
+
+priv fn testcontainers.wait_log(c: testcontainers.Container, text: str, timeout_ms: u64) needs { testcontainers.Engine, std.sys.Clock } fails { testcontainers.Error } {
+    let deadline = std.sys.Clock.now() + timeout_ms * 1_000_000
+    loop {
+        if logs_contain(c, text)? { return }
+        let st = inspect_raw(c.id)?.state
+        if !st.running {
+            if logs_contain(c, text)? { return }
+            fail .Exited { code: st.exit_code }
+        }
+        if std.sys.Clock.now() >= deadline { fail .Timeout { what: "log line \"${text}\"" } }
+        std.sys.Clock.sleep(std.time.millis(200))
+    }
+}
+
+priv fn testcontainers.logs_contain(c: testcontainers.Container, text: str) -> bool needs { testcontainers.Engine } fails { testcontainers.Error } {
+    let logs = c.logs()?
+    logs.stdout.contains(text) || logs.stderr.contains(text)
+}
+
+priv fn testcontainers.wait_port(c: testcontainers.Container, port: u16, timeout_ms: u64) needs { testcontainers.Engine, std.sys.Clock, std.sys.Net } fails { testcontainers.Error } {
+    let host_port = c.host_port(port)?
+    let deadline = std.sys.Clock.now() + timeout_ms * 1_000_000
+    loop {
+        if port_open(host_port) { return }
+        let st = inspect_raw(c.id)?.state
+        if !st.running { fail .Exited { code: st.exit_code } }
+        if std.sys.Clock.now() >= deadline { fail .Timeout { what: "port ${port}" } }
+        std.sys.Clock.sleep(std.time.millis(200))
+    }
+}
+
+priv fn testcontainers.port_open(port: u16) -> bool needs { std.sys.Net } {
+    let addr = std.sys.SocketAddr.localhost(port)
+    let fd = std.sys.Net.connect(addr, .Some(std.os.Timespec { sec: 1, nsec: 0 })) catch {
+        // Refused or unreachable: not listening yet.
+        std.sys.IoError { .. } => return false,
+    }
+    std.sys.Net.close_quiet(move fd)
+    true
+}
+
+priv fn testcontainers.remove_id(id: str) needs { testcontainers.Engine } fails { testcontainers.Error } {
+    let r = testcontainers.Engine.call(testcontainers.Call { method: .Delete, path: "/containers/${id}?force=1&v=1" })?
+    // 404: already gone.
+    if r.status >= 400 && r.status != 404 { fail .Api { status: r.status, message: message_of(r.body) } }
+}
+
+/// `remove_id`, for cleanup paths that can't fail; a container it misses is reaped later.
+priv fn testcontainers.remove_id_quiet(id: str) needs { testcontainers.Engine } {
+    remove_id(id) ?? ()
+}
+
+/// Sends `c` and fails `Api` on an error status.
+priv fn testcontainers.send(c: testcontainers.Call) -> testcontainers.Reply needs { testcontainers.Engine } fails { testcontainers.Error } {
+    let r = testcontainers.Engine.call(c)?
+    if r.status >= 400 { fail .Api { status: r.status, message: message_of(r.body) } }
+    r
+}
+
+priv fn testcontainers.decode_reply<T: std.Json>(r: testcontainers.Reply) -> T fails { testcontainers.Error } {
+    try {
+        std.json.decode<T>(std.text.from_utf8_lossy(r.body))?
+    } catch {
+        e => fail .Protocol { detail: std.text.show(e) },
+    }
+}
+
+/// The `message` of a Docker error body, or the whole body when it has none.
+priv fn testcontainers.message_of(body: [u8]) -> str {
+    let text = std.text.from_utf8_lossy(body)
+    let m = std.json.decode<testcontainers.wire.Message>(text) ?? testcontainers.wire.Message {}
+    if m.message.is_empty() { text.trim() } else { m.message }
+}

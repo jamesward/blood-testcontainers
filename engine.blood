@@ -1,0 +1,103 @@
+/// The Docker Engine API as a service: one buffered HTTP exchange per call, so tests can swap in
+/// a fake engine. `testcontainers.Engine.Live` speaks HTTP/1.1 over the daemon's Unix socket.
+namespace testcontainers
+
+/// Why talking to Docker failed.
+@derive(std.Show)
+pub enum testcontainers.Error {
+    /// The daemon can't be reached (no socket, permission denied, unsupported `DOCKER_HOST`).
+    Unavailable { detail: str }
+    /// The daemon answered with an error status.
+    Api { status: u16, message: str }
+    /// The daemon's answer didn't parse, or a stream reported an error.
+    Protocol { detail: str }
+    /// A wait didn't finish in time.
+    Timeout { what: str }
+    /// The container stopped before it was ready.
+    Exited { code: i64 }
+    /// The container doesn't publish this port.
+    NoPort { port: u16 }
+}
+
+/// A request body.
+pub enum testcontainers.Body {
+    Empty
+    Json(str)
+    Tar(Vec<u8>)
+}
+
+/// One Engine API request. `path` starts with `/` and includes the query string.
+pub struct testcontainers.Call {
+    pub method: http.Method
+    pub path: str
+    pub body: testcontainers.Body = .Empty
+    /// How long the whole exchange may take; `0` waits forever.
+    pub timeout_ms: u64 = 60_000
+}
+
+/// The daemon's answer, buffered.
+pub struct testcontainers.Reply {
+    pub status: u16
+    pub body: Vec<u8>
+}
+
+/// The most a reply body may hold (build output and logs can be large).
+const MAX_REPLY_BYTES: u64 = 256 * 1024 * 1024
+
+pub service testcontainers.Engine default testcontainers.Engine.Live {
+    fn call(c: testcontainers.Call) -> testcontainers.Reply fails { testcontainers.Error };
+}
+
+/// The Unix socket the daemon listens on: `DOCKER_HOST` when it's a `unix://` URL, else
+/// `/var/run/docker.sock`. Any other `DOCKER_HOST` scheme fails `Unavailable`.
+pub fn testcontainers.socket_path(docker_host: Option<str>) -> str fails { testcontainers.Error } {
+    let .Some(host) = docker_host else { return "/var/run/docker.sock" }
+    if host.is_empty() { return "/var/run/docker.sock" }
+    if host.starts_with("unix://") { return host[7..host.len()].clone() }
+    fail .Unavailable { detail: "unsupported DOCKER_HOST ${host}: only unix:// sockets are supported" }
+}
+
+/// The daemon on this machine, over its Unix socket.
+pub layer testcontainers.Engine.Live: testcontainers.Engine needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env } {
+    fn call(c: testcontainers.Call) -> testcontainers.Reply fails { testcontainers.Error } {
+        let path = testcontainers.socket_path(std.sys.Env.var("DOCKER_HOST"))?
+        let req = http_request(c)?
+        let fd = try {
+            std.sys.Unix.connect(path)?
+        } catch {
+            e => fail .Unavailable { detail: "can't connect to ${path}: ${std.text.show(e)}" },
+        }
+        let cfg = http.StreamConfig { allow_http: true, allow_private_ips: true, max_body_bytes: .Some(MAX_REPLY_BYTES) }
+        try {
+            provide { http.TlsNone } {
+                let s = http.HttpStream.open_fd(move fd, req, cfg)?
+                defer http.HttpStream.close(move s)
+                let status = s.status()
+                let body = s.read_all_bytes()?
+                testcontainers.Reply { status, body }
+            }
+        } catch {
+            http.ClientError.Request { kind: http.RequestError.Timeout { .. }, .. } => fail .Timeout { what: "${http.method_name(c.method)} ${c.path}" },
+            e => fail .Unavailable { detail: std.text.show(e) },
+        }
+    }
+}
+
+/// `c` as an `http.ClientRequest` for the daemon.
+priv fn testcontainers.http_request(c: testcontainers.Call) -> http.ClientRequest fails { testcontainers.Error } {
+    let t = c.timeout_ms
+    let timeout = http.ClientTimeout { connect_ms: 10_000, headers_ms: t, total_ms: t, idle_ms: t }
+    let req = http.ClientRequest.new(c.method, "http://docker${c.path}").with_timeout(timeout)
+    match c.body {
+        .Empty => req,
+        .Json(text) => req.with_json_body(text),
+        .Tar(bytes) => {
+            let r = req.with_bytes_body(bytes.clone())
+            try {
+                r.with_header("Content-Type", "application/x-tar")?
+            } catch {
+                e => fail .Protocol { detail: "invalid header: ${std.text.show(e)}" },
+            }
+        },
+    }
+}

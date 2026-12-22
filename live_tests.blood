@@ -1,0 +1,101 @@
+/// Tests against the local Docker daemon. Each one passes without doing anything when no daemon
+/// answers, so `blood test` stays green on machines without Docker.
+namespace testcontainers
+
+const ALPINE: str = "alpine:3.20"
+
+test "live: a container's output is split by stream and its exit code is returned" {
+    provide { std.sys.Host, testcontainers.Engine.Live } {
+        if !testcontainers.available() { return }
+        let spec = testcontainers.Spec { image: ALPINE, cmd: ["sh", "-c", "echo out; echo err >&2; exit 3"] }
+        let (code, logs) = testcontainers.with_container(spec) { c => (c.wait(60_000)?, c.logs()?) }?
+        assert code == 3
+        assert logs == testcontainers.Logs { stdout: "out\n", stderr: "err\n" }
+    }
+}
+
+test "live: exec runs a command in a running container" {
+    provide { std.sys.Host, testcontainers.Engine.Live } {
+        if !testcontainers.available() { return }
+        let spec = testcontainers.Spec { image: ALPINE, cmd: ["sleep", "300"] }
+        let r = testcontainers.with_container(spec) { c => c.exec(["sh", "-c", "echo hi; echo bye >&2; exit 4"])? }?
+        assert r == testcontainers.ExecResult { code: 4, stdout: "hi\n", stderr: "bye\n" }
+    }
+}
+
+test "live: a published port is reachable once the log says ready" {
+    provide { std.sys.Host, testcontainers.Engine.Live } {
+        if !testcontainers.available() { return }
+        let script = "echo ready; exec nc -lk -p 8080 -e printf hello"
+        let spec = testcontainers.Spec { image: ALPINE, cmd: ["sh", "-c", script], ports: [8080], wait: .Log { text: "ready" } }
+        let got = testcontainers.with_container(spec) { c => read_port(c.host_port(8080)?)? }?
+        assert got == "hello"
+    }
+}
+
+test "live: build makes an image from files in memory" {
+    provide { std.sys.Host, testcontainers.Engine.Live } {
+        if !testcontainers.available() { return }
+        let dockerfile = "FROM ${ALPINE}\nCOPY greeting.txt /greeting.txt\nCMD [\"cat\", \"/greeting.txt\"]\n"
+        let id = testcontainers.build("blood-testcontainers-test:latest", [
+            testcontainers.File { path: "Dockerfile", text: dockerfile },
+            testcontainers.File { path: "greeting.txt", text: "built\n" },
+        ])?
+        assert id.starts_with("sha256:")
+        let spec = testcontainers.Spec { image: "blood-testcontainers-test:latest", pull: .Never }
+        let logs = testcontainers.with_container(spec) { c =>
+            let _ = c.wait(60_000)?
+            c.logs()?
+        }?
+        assert logs.stdout == "built\n"
+    }
+}
+
+test "live: a build error carries the failing step" {
+    provide { std.sys.Host, testcontainers.Engine.Live } {
+        if !testcontainers.available() { return }
+        let r = try testcontainers.build("blood-testcontainers-broken:latest", [
+            testcontainers.File { path: "Dockerfile", text: "FROM ${ALPINE}\nRUN exit 5\n" },
+        ])
+        let .Err(testcontainers.Error.Protocol { detail }) = r else { return assert false }
+        assert detail.contains("exit 5")
+    }
+}
+
+test "live: a container that exits before it's ready fails and is removed" {
+    provide { std.sys.Host, testcontainers.Engine.Live } {
+        if !testcontainers.available() { return }
+        let spec = testcontainers.Spec { image: ALPINE, cmd: ["sh", "-c", "exit 7"], wait: .Log { text: "never printed" } }
+        let r = try testcontainers.start(spec)
+        assert r is .Err(testcontainers.Error.Exited { code: 7 })
+        assert left_behind()? == 0
+    }
+}
+
+test "live: the host network shares the host's ports" {
+    provide { std.sys.Host, testcontainers.Engine.Live } {
+        if !testcontainers.available() { return }
+        let script = "exec nc -lk -p 18573 -e printf host"
+        let spec = testcontainers.Spec { image: ALPINE, cmd: ["sh", "-c", script], network: .Host, wait: .Port { port: 18573 } }
+        let got = testcontainers.with_container(spec) { c => read_port(c.host_port(18573)?)? }?
+        assert got == "host"
+    }
+}
+
+/// Connects to `127.0.0.1:port` and reads until the peer closes.
+priv fn read_port(port: u16) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .Some(std.os.Timespec { sec: 5, nsec: 0 }))?
+    defer std.sys.Net.close_quiet(move fd)
+    let out = std.bytes.Bytes.new()
+    while std.sys.Net.recv_upto(fd, mut out, 4096)? > 0 {}
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// How many containers this process started are still there.
+priv fn left_behind() -> u64 needs { testcontainers.Engine, std.sys.Process } fails { testcontainers.Error } {
+    let filters = "{\"label\":[\"${testcontainers.PID_LABEL}=${std.sys.Process.pid()}\"]}"
+    let q = ""
+    std.enc.push_percent(mut q, filters, .Component)
+    let r = testcontainers.Engine.call(testcontainers.Call { method: .Get, path: "/containers/json?all=1&filters=${q}" })?
+    decode_reply<Vec<testcontainers.wire.Listed>>(r)?.len()
+}

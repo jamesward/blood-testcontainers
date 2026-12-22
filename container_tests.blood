@@ -1,0 +1,123 @@
+namespace testcontainers
+
+/// A scripted daemon: answers by method and path, and appends each call to `calls.log`.
+priv layer FakeEngine: testcontainers.Engine needs { std.sys.Fs } {
+    fn call(c: testcontainers.Call) -> testcontainers.Reply fails { testcontainers.Error } {
+        let line = "${http.method_name(c.method)} ${c.path}\n"
+        let before = std.sys.Fs.read_text("calls.log") ?? ""
+        before.push(line)
+        std.sys.write_text("calls.log", before) ?? ()
+        let p = c.path
+        let (status, body): (u16, str) = if p.starts_with("/containers/json") {
+            (200, "[{\"Id\":\"old\",\"Labels\":{\"org.testcontainers.blood.pid\":\"999999999\"}}]")
+        } else if p.starts_with("/images/") {
+            (200, "{}")
+        } else if p == "/containers/create" {
+            (201, "{\"Id\":\"c1\",\"Warnings\":[]}")
+        } else if p == "/containers/c1/start" {
+            (204, "")
+        } else if p == "/containers/c1/json" {
+            (200, "{\"Id\":\"c1\",\"State\":{\"Running\":true,\"ExitCode\":0},\"NetworkSettings\":{\"Ports\":{\"80/tcp\":[{\"HostIp\":\"127.0.0.1\",\"HostPort\":\"49153\"}]}}}")
+        } else if p.starts_with("/containers/c1/logs") {
+            (200, "ready\n")
+        } else if p.starts_with("/containers/") && c.method is .Delete {
+            (204, "")
+        } else {
+            (404, "{\"message\":\"no route ${p}\"}")
+        }
+        testcontainers.Reply { status, body: std.bytes.of_str(body) }
+    }
+}
+
+priv fn calls() -> str needs { std.sys.Fs } {
+    std.sys.Fs.read_text("calls.log") ?? ""
+}
+
+test "socket_path reads unix DOCKER_HOST and refuses other schemes" {
+    assert testcontainers.socket_path(.None)? == "/var/run/docker.sock"
+    assert testcontainers.socket_path(.Some(""))? == "/var/run/docker.sock"
+    assert testcontainers.socket_path(.Some("unix:///run/user/1000/docker.sock"))? == "/run/user/1000/docker.sock"
+    let refused = try testcontainers.socket_path(.Some("tcp://10.0.0.1:2375"))
+    assert refused is .Err(testcontainers.Error.Unavailable { .. })
+}
+
+test "image_ref adds latest only when there's no tag or digest" {
+    assert testcontainers.image_ref("alpine") == "alpine:latest"
+    assert testcontainers.image_ref("alpine:3.20") == "alpine:3.20"
+    assert testcontainers.image_ref("localhost:5000/team/app") == "localhost:5000/team/app:latest"
+    assert testcontainers.image_ref("localhost:5000/team/app:v1") == "localhost:5000/team/app:v1"
+    assert testcontainers.image_ref("alpine@sha256:abc") == "alpine@sha256:abc"
+}
+
+test "demux splits stdout and stderr frames" {
+    let raw: Vec<u8> = [1, 0, 0, 0, 0, 0, 0, 3, 'o', 'u', 't', 2, 0, 0, 0, 0, 0, 0, 3, 'e', 'r', 'r', 1, 0, 0, 0, 0, 0, 0, 1, '!']
+    let logs = testcontainers.demux(raw)
+    assert logs.stdout == "out!"
+    assert logs.stderr == "err"
+}
+
+test "demux treats unframed output as stdout" {
+    let logs = testcontainers.demux(std.bytes.of_str("plain text\n"))
+    assert logs.stdout == "plain text\n"
+    assert logs.stderr == ""
+}
+
+test "create_body publishes ports on loopback and labels the process" {
+    let spec = testcontainers.Spec { image: "nginx", ports: [80], env: ["A=1"] }
+    let body = std.json.encode(testcontainers.create_body(spec, 42))
+    assert body.contains("\"Labels\":{\"org.testcontainers\":\"true\",\"org.testcontainers.blood.pid\":\"42\"}")
+    assert body.contains("\"ExposedPorts\":{\"80/tcp\":{}}")
+    assert body.contains("\"PortBindings\":{\"80/tcp\":[{\"HostIp\":\"127.0.0.1\",\"HostPort\":\"\"}]}")
+    assert body.contains("\"Env\":[\"A=1\"]")
+}
+
+test "create_body on the host network publishes nothing" {
+    let spec = testcontainers.Spec { image: "nginx", ports: [80], network: .Host }
+    let body = std.json.encode(testcontainers.create_body(spec, 42))
+    assert body.contains("\"HostConfig\":{\"NetworkMode\":\"host\"}")
+    assert !body.contains("ExposedPorts")
+}
+
+test "progress_result returns the built image id" {
+    let body = "{\"stream\":\"Step 1/1 : FROM alpine\\n\"}\n{\"aux\":{\"ID\":\"sha256:feed\"}}\n{\"stream\":\"Successfully built feed\\n\"}\n"
+    assert testcontainers.progress_result(std.bytes.of_str(body))? == "sha256:feed"
+}
+
+test "progress_result fails on an error line and keeps the log" {
+    let body = "{\"stream\":\"Step 1/2 : RUN false\\n\"}\n{\"errorDetail\":{\"code\":1},\"error\":\"The command returned a non-zero code: 1\"}\n"
+    let r = try testcontainers.progress_result(std.bytes.of_str(body))
+    let .Err(testcontainers.Error.Protocol { detail }) = r else { return assert false }
+    assert detail.contains("non-zero code")
+    assert detail.contains("RUN false")
+}
+
+test "start creates, starts and maps the published port" {
+    provide { std.sys.MemFs, FakeEngine, std.sys.Clock.Fixed, std.sys.Net.Live, std.sys.SystemProcess } {
+        let c = testcontainers.start(testcontainers.Spec { image: "nginx", ports: [80], wait: .Log { text: "ready" } })?
+        assert c.id == "c1"
+        assert c.host_port(80)? == 49153
+        assert (try c.host_port(81)) is .Err(testcontainers.Error.NoPort { port: 81 })
+        let log = calls()
+        assert log.contains("DELETE /containers/old?force=1&v=1")
+        assert log.contains("GET /images/nginx:latest/json")
+        assert log.contains("POST /containers/create")
+        assert log.contains("POST /containers/c1/start")
+    }
+}
+
+test "with_container removes the container after the body" {
+    provide { std.sys.MemFs, FakeEngine, std.sys.Clock.Fixed, std.sys.Net.Live, std.sys.SystemProcess } {
+        let id = testcontainers.with_container(testcontainers.Spec { image: "nginx" }) { c => c.id.clone() }?
+        assert id == "c1"
+        assert calls().ends_with("DELETE /containers/c1?force=1&v=1\n")
+    }
+}
+
+test "an API error carries Docker's message" {
+    provide { std.sys.MemFs, FakeEngine } {
+        let r = try testcontainers.Container { id: "nope", network: .Bridge, ports: Map.new() }.wait(1000)
+        let .Err(testcontainers.Error.Api { status, message }) = r else { return assert false }
+        assert status == 404
+        assert message == "no route /containers/nope/wait"
+    }
+}

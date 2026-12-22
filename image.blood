@@ -1,0 +1,91 @@
+/// Images: pull one, check for one, or build one from files in memory.
+namespace testcontainers
+
+/// A file in a build context.
+pub struct testcontainers.File {
+    pub path: str
+    pub text: str
+}
+
+/// `image` with `:latest` added when it names no tag or digest. Pulling a bare name would
+/// fetch every tag.
+pub fn testcontainers.image_ref(image: str) -> str {
+    if image.contains("@") { return image.clone() }
+    let slash = (try image.rfind("/")).ok()
+    let name_start = match slash {
+        .Some(at) => at + 1,
+        .None => 0,
+    }
+    if image[name_start..image.len()].contains(":") { image.clone() } else { "${image}:latest" }
+}
+
+/// Whether `image` is present locally.
+pub fn testcontainers.image_exists(image: str) -> bool needs { testcontainers.Engine } fails { testcontainers.Error } {
+    let r = testcontainers.Engine.call(testcontainers.Call { method: .Get, path: "/images/${testcontainers.image_ref(image)}/json" })?
+    if r.status == 404 { return false }
+    if r.status >= 400 { fail .Api { status: r.status, message: message_of(r.body) } }
+    true
+}
+
+/// Pulls `image` (with `:latest` when it has no tag) from its registry.
+pub fn testcontainers.pull(image: str) needs { testcontainers.Engine } fails { testcontainers.Error } {
+    let q = ""
+    std.enc.push_percent(mut q, testcontainers.image_ref(image), .Component)
+    let r = send(testcontainers.Call { method: .Post, path: "/images/create?fromImage=${q}", timeout_ms: 600_000 })?
+    let _ = testcontainers.progress_result(r.body)?
+}
+
+/// Builds the files in `context` (one of them a `Dockerfile`) into an image tagged `tag`, and
+/// returns the image id.
+pub fn testcontainers.build(tag: str, context: Vec<testcontainers.File>) -> str needs { testcontainers.Engine } fails { testcontainers.Error } {
+    let archive = tar_of(context)?
+    let q = ""
+    std.enc.push_percent(mut q, tag, .Component)
+    let r = send(testcontainers.Call { method: .Post, path: "/build?t=${q}&rm=1&forcerm=1", body: .Tar(archive), timeout_ms: 1_200_000 })?
+    testcontainers.progress_result(r.body)?
+}
+
+/// Reads a pull or build progress stream (one JSON object per line). Fails `Protocol` with the
+/// first `error` line; otherwise returns the last image id it saw, or `""`.
+pub fn testcontainers.progress_result(body: [u8]) -> str fails { testcontainers.Error } {
+    let text = std.text.from_utf8_lossy(body)
+    let id = ""
+    let log = ""
+    for line in text.lines() {
+        let trimmed = line.trim()
+        if trimmed.is_empty() { continue }
+        let p = std.json.decode<testcontainers.wire.Progress>(trimmed) catch {
+            // Not a progress object; the stream carries nothing else this reads.
+            std.json.Bad { .. } => continue,
+        }
+        if !p.error.is_empty() {
+            fail .Protocol { detail: "${p.error}\n${log}" }
+        }
+        log.push(p.stream)
+        if p.aux is .Some(aux) && !aux.id.is_empty() { id = aux.id }
+    }
+    id
+}
+
+priv fn testcontainers.ensure_image(image: str, pull: testcontainers.Pull) needs { testcontainers.Engine } fails { testcontainers.Error } {
+    match pull {
+        .Never => (),
+        .Always => testcontainers.pull(image)?,
+        .IfMissing => if !testcontainers.image_exists(image)? { testcontainers.pull(image)? },
+    }
+}
+
+priv fn testcontainers.tar_of(files: Vec<testcontainers.File>) -> Vec<u8> fails { testcontainers.Error } {
+    let out: Vec<u8> = []
+    try {
+        let w = tar.Writer.new()
+        for f in files {
+            let data = std.bytes.of_str(f.text)
+            w.write_entry(tar.Header.file(f.path, data.len()), data.view_of(), mut out)?
+        }
+        w.finish(mut out)?
+    } catch {
+        e => fail .Protocol { detail: "can't write the build context: ${std.text.show(e)}" },
+    }
+    out
+}
