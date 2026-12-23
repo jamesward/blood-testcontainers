@@ -1,4 +1,7 @@
+# Blood store
 .blood/
+
+# Build output
 *.exe
 *.dll
 *.pdb
@@ -6,16 +9,13 @@
 *.exp
 *.o
 *.obj
-# Machine-specific dev shell (points at a local nixpkgs checkout)
+
+# Local dev shell (points at a local nixpkgs checkout)
 flake.nix
 flake.lock
 .direnv/
 
-# Blood store and build output
-.blood/
-target/
-
-# Agent skills extracted from the local toolchain
+# Agent skills linked from the local toolchain
 .kiro/skills/
 
 # IDE

@@ -1,5 +1,7 @@
 # blood-testcontainers
 
+[![test](https://github.com/jamesward/blood-testcontainers/actions/workflows/test.yml/badge.svg)](https://github.com/jamesward/blood-testcontainers/actions/workflows/test.yml)
+
 Docker containers for [Blood](https://github.com/anomalyco/blood) tests. A test starts a
 container, waits until it's ready, uses it, and the library removes it afterwards. It all runs
 inside `blood test`.
@@ -11,14 +13,33 @@ The library talks to the Docker Engine API over the daemon's Unix socket. It doe
 
 ## Add it
 
+Add the package as a test dependency, with the capabilities it uses. Blood gives a package
+nothing it isn't granted, so the root manifest (your `package.blood`, or `workspace.blood` in a
+workspace) also grants what its `http` dependency needs:
+
 ```blood
 Package {
     name: "app"
     test_deps: [
-        Dep { name: "testcontainers", source: .Git { url: "https://github.com/jamesward/blood-testcontainers", branch: "main" } }
+        Dep {
+            name: "testcontainers",
+            source: .Git { url: "https://github.com/jamesward/blood-testcontainers", branch: "main" },
+            caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler],
+        }
+    ]
+    grants: [
+        Grant { via: ["testcontainers", "http"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Grant { via: ["testcontainers", "http", "schedule"], caps: [.Clock] }
+        Grant { via: ["testcontainers", "http", "tls"], caps: [.Fs] }
+        Grant { via: ["testcontainers", "http", "tls.io"], caps: [.Fs, .Net] }
     ]
 }
 ```
+
+Then run `blood pkg lock`. Tests reach the daemon through `std.sys.Host`, so each one
+provides `std.sys.Host` and `testcontainers.Engine.Live`.
+
+The library needs Blood 0.0.19 and a Docker Engine (or a Podman socket) on the same machine.
 
 ## Run a container
 
@@ -134,9 +155,12 @@ provide its own layer in place of `Engine.Live` to script the daemon's answers;
 ## Develop
 
 ```sh
+blood pkg fetch       # once, after cloning
 blood test            # unit tests, plus live tests when Docker answers
 blood check && blood lint
 ```
 
 The live tests (`live_tests.blood`) pull `alpine:3.20`, and build two images tagged
-`blood-testcontainers-test` and `blood-testcontainers-broken`.
+`blood-testcontainers-test` and `blood-testcontainers-broken`. CI
+(`.github/workflows/test.yml`) installs Blood 0.0.19 with its release installer and runs all
+of them against the runner's Docker daemon.
