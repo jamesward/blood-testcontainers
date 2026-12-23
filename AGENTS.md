@@ -13,7 +13,7 @@ Follow the `zen-of-projects` Skill (its "Blood Projects" section); this file rec
 - `container.blood`: `Spec`, `start`, `with_container`, waits, logs, exec, cleanup and reaping.
 - `image.blood`: pull, `image_exists`, `build` from in-memory files (`pkg/tar`).
 - `*_tests.blood`: unit tests, with a scripted `FakeEngine` layer that records calls in `std.sys.MemFs`.
-- `live_tests.blood`: tests against the local daemon; each returns early when `testcontainers.available()` is `false`.
+- `live_tests.blood`: tests against the local daemon; each returns early when `testcontainers.should_run()` is `false` (no daemon), and fails instead when `TESTCONTAINERS_REQUIRED=1`, which CI sets.
 
 ## Rules
 

@@ -121,3 +121,18 @@ test "an API error carries Docker's message" {
         assert message == "no route /containers/nope/wait"
     }
 }
+
+test "should_run is false without a daemon, and fails when TESTCONTAINERS_REQUIRED is 1" {
+    let unset: std.sys.EnvMap = std.sys.EnvMap.from_in(.Exact, [("OTHER", "1")])?
+    provide { std.sys.MemFs, FakeEngine, std.sys.Env.Fixed(move unset) } {
+        assert !testcontainers.should_run()?
+    }
+    let off: std.sys.EnvMap = std.sys.EnvMap.from_in(.Exact, [("TESTCONTAINERS_REQUIRED", "0")])?
+    provide { std.sys.MemFs, FakeEngine, std.sys.Env.Fixed(move off) } {
+        assert !testcontainers.should_run()?
+    }
+    let required: std.sys.EnvMap = std.sys.EnvMap.from_in(.Exact, [("TESTCONTAINERS_REQUIRED", "1")])?
+    provide { std.sys.MemFs, FakeEngine, std.sys.Env.Fixed(move required) } {
+        assert (try testcontainers.should_run()) is .Err(testcontainers.Error.Unavailable { .. })
+    }
+}

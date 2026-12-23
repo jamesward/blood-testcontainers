@@ -6,7 +6,7 @@ const ALPINE: str = "alpine:3.20"
 
 test "live: a container's output is split by stream and its exit code is returned" {
     provide { std.sys.Host, testcontainers.Engine.Live } {
-        if !testcontainers.available() { return }
+        if !testcontainers.should_run()? { return }
         let spec = testcontainers.Spec { image: ALPINE, cmd: ["sh", "-c", "echo out; echo err >&2; exit 3"] }
         let (code, logs) = testcontainers.with_container(spec) { c => (c.wait(60_000)?, c.logs()?) }?
         assert code == 3
@@ -16,7 +16,7 @@ test "live: a container's output is split by stream and its exit code is returne
 
 test "live: exec runs a command in a running container" {
     provide { std.sys.Host, testcontainers.Engine.Live } {
-        if !testcontainers.available() { return }
+        if !testcontainers.should_run()? { return }
         let spec = testcontainers.Spec { image: ALPINE, cmd: ["sleep", "300"] }
         let r = testcontainers.with_container(spec) { c => c.exec(["sh", "-c", "echo hi; echo bye >&2; exit 4"])? }?
         assert r == testcontainers.ExecResult { code: 4, stdout: "hi\n", stderr: "bye\n" }
@@ -25,7 +25,7 @@ test "live: exec runs a command in a running container" {
 
 test "live: a published port is reachable once the log says ready" {
     provide { std.sys.Host, testcontainers.Engine.Live } {
-        if !testcontainers.available() { return }
+        if !testcontainers.should_run()? { return }
         let script = "echo ready; exec nc -lk -p 8080 -e printf hello"
         let spec = testcontainers.Spec { image: ALPINE, cmd: ["sh", "-c", script], ports: [8080], wait: .Log { text: "ready" } }
         let got = testcontainers.with_container(spec) { c => read_port(c.host_port(8080)?)? }?
@@ -35,7 +35,7 @@ test "live: a published port is reachable once the log says ready" {
 
 test "live: build makes an image from files in memory" {
     provide { std.sys.Host, testcontainers.Engine.Live } {
-        if !testcontainers.available() { return }
+        if !testcontainers.should_run()? { return }
         let dockerfile = "FROM ${ALPINE}\nCOPY greeting.txt /greeting.txt\nCMD [\"cat\", \"/greeting.txt\"]\n"
         let id = testcontainers.build("blood-testcontainers-test:latest", [
             testcontainers.File { path: "Dockerfile", text: dockerfile },
@@ -53,7 +53,7 @@ test "live: build makes an image from files in memory" {
 
 test "live: a build error carries the failing step" {
     provide { std.sys.Host, testcontainers.Engine.Live } {
-        if !testcontainers.available() { return }
+        if !testcontainers.should_run()? { return }
         let r = try testcontainers.build("blood-testcontainers-broken:latest", [
             testcontainers.File { path: "Dockerfile", text: "FROM ${ALPINE}\nRUN exit 5\n" },
         ])
@@ -64,7 +64,7 @@ test "live: a build error carries the failing step" {
 
 test "live: a container that exits before it's ready fails and is removed" {
     provide { std.sys.Host, testcontainers.Engine.Live } {
-        if !testcontainers.available() { return }
+        if !testcontainers.should_run()? { return }
         let spec = testcontainers.Spec { image: ALPINE, cmd: ["sh", "-c", "exit 7"], wait: .Log { text: "never printed" } }
         let r = try testcontainers.start(spec)
         assert r is .Err(testcontainers.Error.Exited { code: 7 })
@@ -74,7 +74,7 @@ test "live: a container that exits before it's ready fails and is removed" {
 
 test "live: the host network shares the host's ports" {
     provide { std.sys.Host, testcontainers.Engine.Live } {
-        if !testcontainers.available() { return }
+        if !testcontainers.should_run()? { return }
         let script = "exec nc -lk -p 18573 -e printf host"
         let spec = testcontainers.Spec { image: ALPINE, cmd: ["sh", "-c", script], network: .Host, wait: .Port { port: 18573 } }
         let got = testcontainers.with_container(spec) { c => read_port(c.host_port(18573)?)? }?
