@@ -164,3 +164,7 @@ The live tests (`live_tests.blood`) pull `alpine:3.20`, and build two images tag
 `blood-testcontainers-test` and `blood-testcontainers-broken`. CI
 (`.github/workflows/test.yml`) installs Blood 0.0.19 with its release installer and runs all
 of them against the runner's Docker daemon.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
