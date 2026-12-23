@@ -91,6 +91,18 @@ pub fn testcontainers.available() -> bool needs { testcontainers.Engine } {
     r is .Ok(reply) && reply.status == 200
 }
 
+/// Whether a test that needs Docker should run: `true` when a daemon answers. When none does,
+/// it's `false`, so the test can return early on a machine without Docker, unless
+/// `TESTCONTAINERS_REQUIRED` is `1`: then it fails `Unavailable`. `blood test` counts a test that
+/// returns early as passed, so CI and other runs that must run the Docker tests set it.
+pub fn testcontainers.should_run() -> bool needs { testcontainers.Engine, std.sys.Env } fails { testcontainers.Error } {
+    if testcontainers.available() { return true }
+    if (std.sys.Env.var("TESTCONTAINERS_REQUIRED") ?? "") == "1" {
+        fail .Unavailable { detail: "TESTCONTAINERS_REQUIRED=1, but no Docker daemon answers" }
+    }
+    false
+}
+
 /// Pulls the image if `spec.pull` asks for it, creates and starts the container, and waits
 /// until `spec.wait` says it's ready. A container that fails to become ready is removed.
 pub fn testcontainers.start(spec: testcontainers.Spec) -> testcontainers.Container needs { testcontainers.Engine, std.sys.Clock, std.sys.Net, std.sys.Process } fails { testcontainers.Error } {

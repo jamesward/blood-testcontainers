@@ -46,7 +46,7 @@ The library needs Blood 0.0.19 and a Docker Engine (or a Podman socket) on the s
 ```blood
 test "a container's output and exit code" {
     provide { std.sys.Host, testcontainers.Engine.Live } {
-        if !testcontainers.available() { return }
+        if !testcontainers.should_run()? { return }
         let spec = testcontainers.Spec { image: "alpine:3.20", cmd: ["sh", "-c", "echo out; echo err >&2; exit 3"] }
         let (code, logs) = testcontainers.with_container(spec) { c => (c.wait(60_000)?, c.logs()?) }?
         assert code == 3
@@ -58,8 +58,11 @@ test "a container's output and exit code" {
 `with_container` removes the container when the body returns or fails. To manage the container
 yourself, call `testcontainers.start(spec)` and later `testcontainers.remove(move c)`.
 
-`testcontainers.available()` is `false` when no daemon answers. Returning early on it keeps
-`blood test` green on machines without Docker.
+`testcontainers.should_run()` is `false` when no daemon answers, so returning early on it keeps
+`blood test` green on machines without Docker. `blood test` counts a test that returns early as
+passed, though, so where the Docker tests must run, such as in CI, set `TESTCONTAINERS_REQUIRED=1`:
+`should_run()` then fails with `Unavailable` instead. `testcontainers.available()` only answers
+whether a daemon is there.
 
 ## Spec
 
@@ -87,7 +90,7 @@ published port before the program inside listens. When the program prints a read
 ```blood
 test "a published port" {
     provide { std.sys.Host, testcontainers.Engine.Live } {
-        if !testcontainers.available() { return }
+        if !testcontainers.should_run()? { return }
         let script = "echo ready; exec nc -lk -p 8080 -e printf hello"
         let spec = testcontainers.Spec { image: "alpine:3.20", cmd: ["sh", "-c", script], ports: [8080], wait: .Log { text: "ready" } }
         let got = testcontainers.with_container(spec) { c => read_port(c.host_port(8080)?)? }?
