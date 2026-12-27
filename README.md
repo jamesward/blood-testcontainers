@@ -39,7 +39,7 @@ Package {
 Then run `blood pkg lock`. Tests reach the daemon through `std.sys.Host`, so each one
 provides `std.sys.Host` and `testcontainers.Engine.Live`.
 
-The library needs Blood 0.0.19 and a Docker Engine (or a Podman socket) on the same machine.
+The library needs Blood (the version `package.blood` pins) and a Docker Engine (or a Podman socket) on the same machine.
 
 ## Run a container
 
@@ -165,7 +165,7 @@ blood check && blood lint
 
 The live tests (`live_tests.blood`) pull `alpine:3.20`, and build two images tagged
 `blood-testcontainers-test` and `blood-testcontainers-broken`. CI
-(`.github/workflows/test.yml`) installs Blood 0.0.19 with its release installer and runs all
+(`.github/workflows/test.yml`) installs the Blood that `package.blood` pins and runs all
 of them against the runner's Docker daemon.
 
 ## License
