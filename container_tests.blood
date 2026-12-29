@@ -56,6 +56,16 @@ test "demux splits stdout and stderr frames" {
     assert logs.stderr == "err"
 }
 
+test "demux reads frame lengths above one byte" {
+    let raw: Vec<u8> = [1, 0, 0, 0, 0, 0, 1, 0]
+    for _ in 0..256 { raw.push('a') }
+    raw.push_u32_be(0x0200_0000)
+    for b in [0u8, 0, 0, 2, 'e', 'r'] { raw.push(b) }
+    let logs = testcontainers.demux(raw)
+    assert logs.stdout.len() == 256
+    assert logs.stderr == "er"
+}
+
 test "demux treats unframed output as stdout" {
     let logs = testcontainers.demux(std.bytes.of_str("plain text\n"))
     assert logs.stdout == "plain text\n"
@@ -99,10 +109,23 @@ test "start creates, starts and maps the published port" {
         assert (try c.host_port(81)) is .Err(testcontainers.Error.NoPort { port: 81 })
         let log = calls()
         assert log.contains("DELETE /containers/old?force=1&v=1")
-        assert log.contains("GET /images/nginx:latest/json")
+        assert log.contains("GET /images/nginx%3Alatest/json")
         assert log.contains("POST /containers/create")
         assert log.contains("POST /containers/c1/start")
     }
+}
+
+test "a log wait with the largest timeout doesn't overflow" {
+    provide { std.sys.MemFs, FakeEngine, std.sys.Clock.Fixed, std.sys.Net.Live, std.sys.SystemProcess } {
+        let c = testcontainers.start(testcontainers.Spec { image: "nginx", wait: .Log { text: "ready", timeout_ms: std.u64.MAX } })?
+        assert c.id == "c1"
+    }
+}
+
+test "a reply that isn't UTF-8 fails Protocol" {
+    let bad: Vec<u8> = ['{', '"', 'I', 'd', '"', ':', '"', 0xff, '"', '}']
+    let r = try decode_reply<testcontainers.wire.Created>(testcontainers.Reply { status: 200, body: bad })
+    assert r is .Err(testcontainers.Error.Protocol { .. })
 }
 
 test "with_container removes the container after the body" {

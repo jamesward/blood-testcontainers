@@ -95,7 +95,7 @@ priv fn read_port(port: u16) -> str needs { std.sys.Net } fails { std.sys.IoErro
 priv fn left_behind() -> u64 needs { testcontainers.Engine, std.sys.Process } fails { testcontainers.Error } {
     let filters = "{\"label\":[\"${testcontainers.PID_LABEL}=${std.sys.Process.pid()}\"]}"
     let q = ""
-    std.enc.push_percent(mut q, filters, .Component)
+    std.url.encode_component(mut q, filters)
     let r = testcontainers.Engine.call(testcontainers.Call { method: .Get, path: "/containers/json?all=1&filters=${q}" })?
     decode_reply<Vec<testcontainers.wire.Listed>>(r)?.len()
 }

@@ -182,7 +182,7 @@ pub fn testcontainers.remove(move c: testcontainers.Container) needs { testconta
 pub fn testcontainers.reap() needs { testcontainers.Engine, std.sys.Process } fails { testcontainers.Error } {
     let filters = std.json.encode(testcontainers.wire.LabelFilter { label: [testcontainers.PID_LABEL] })
     let q = ""
-    std.enc.push_percent(mut q, filters, .Component)
+    std.url.encode_component(mut q, filters)
     let r = send(testcontainers.Call { method: .Get, path: "/containers/json?all=1&filters=${q}" })?
     let listed = decode_reply<Vec<testcontainers.wire.Listed>>(r)?
     let me = std.sys.Process.pid().to_u64()
@@ -231,7 +231,7 @@ pub fn testcontainers.demux(raw: [u8]) -> testcontainers.Logs {
     let err = std.bytes.Bytes.new()
     let i: u64 = 0
     while i + 8 <= raw.len() {
-        let size = (raw[i + 4].to_u64() << 24) | (raw[i + 5].to_u64() << 16) | (raw[i + 6].to_u64() << 8) | raw[i + 7].to_u64()
+        let size = std.bytes.load_u32_be(raw, i + 4).to_u64()
         let start = i + 8
         let end = std.num.min(start + size, raw.len())
         if raw[i] == 2 { err.push_bytes(raw[start..end]) } else { out.push_bytes(raw[start..end]) }
@@ -283,7 +283,7 @@ priv fn testcontainers.wait_ready(c: testcontainers.Container, w: testcontainers
 }
 
 priv fn testcontainers.wait_log(c: testcontainers.Container, text: str, timeout_ms: u64) needs { testcontainers.Engine, std.sys.Clock } fails { testcontainers.Error } {
-    let deadline = std.sys.Clock.now() + timeout_ms * 1_000_000
+    let timer = std.time.Timer.start()
     loop {
         if logs_contain(c, text)? { return }
         let st = inspect_raw(c.id)?.state
@@ -291,7 +291,7 @@ priv fn testcontainers.wait_log(c: testcontainers.Container, text: str, timeout_
             if logs_contain(c, text)? { return }
             fail .Exited { code: st.exit_code }
         }
-        if std.sys.Clock.now() >= deadline { fail .Timeout { what: "log line \"${text}\"" } }
+        if timer.elapsed_ms() >= timeout_ms { fail .Timeout { what: "log line \"${text}\"" } }
         std.sys.Clock.sleep(std.time.millis(200))
     }
 }
@@ -303,12 +303,12 @@ priv fn testcontainers.logs_contain(c: testcontainers.Container, text: str) -> b
 
 priv fn testcontainers.wait_port(c: testcontainers.Container, port: u16, timeout_ms: u64) needs { testcontainers.Engine, std.sys.Clock, std.sys.Net } fails { testcontainers.Error } {
     let host_port = c.host_port(port)?
-    let deadline = std.sys.Clock.now() + timeout_ms * 1_000_000
+    let timer = std.time.Timer.start()
     loop {
         if port_open(host_port) { return }
         let st = inspect_raw(c.id)?.state
         if !st.running { fail .Exited { code: st.exit_code } }
-        if std.sys.Clock.now() >= deadline { fail .Timeout { what: "port ${port}" } }
+        if timer.elapsed_ms() >= timeout_ms { fail .Timeout { what: "port ${port}" } }
         std.sys.Clock.sleep(std.time.millis(200))
     }
 }
@@ -343,7 +343,7 @@ priv fn testcontainers.send(c: testcontainers.Call) -> testcontainers.Reply need
 
 priv fn testcontainers.decode_reply<T: std.Json>(r: testcontainers.Reply) -> T fails { testcontainers.Error } {
     try {
-        std.json.decode<T>(std.text.from_utf8_lossy(r.body))?
+        std.json.decode_bytes<T>(r.body)?
     } catch {
         e => fail .Protocol { detail: std.text.show(e) },
     }

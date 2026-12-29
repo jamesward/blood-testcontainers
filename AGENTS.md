@@ -22,6 +22,18 @@ Follow the `zen-of-projects` Skill (its "Blood Projects" section); this file rec
 - Keep `blood lint` free of findings in this package.
 - A live test must leave no containers behind; `live: a container that exits before it's ready fails and is removed` checks the error path.
 
+## Exceptions
+
+What stays here although Blood 0.0.26's `std` or `pkg/*` covers part of it (compared with all of `std.sig` and `pkg.sig`):
+
+- `testcontainers.Engine`, `Call`, `Body` and `Reply` stay instead of `http.Client` and its request and response types: `http.Client` has no Unix-socket layer, and providing one for Docker would also capture the `http.Client` calls of the code under test.
+- `testcontainers.ExecResult` stays instead of `std.sys.Output`: Docker reports an `i64` exit code without a signal, where `std.sys.Exit` holds a `u8`, and `timed_out`/`elapsed_ms` don't apply.
+- `testcontainers.File` and `tar_of` stay: `pkg/tar` writes entries from a `tar.Header` and bytes, and has no in-memory file list to archive.
+- `wait_log` and `wait_port` poll every 200 ms in their own loop instead of `schedule.retry_with`: they stop early when the container exits, which a retry schedule would need closures and the same checks for.
+- `process_alive` and `port_open` stay: `std.sys.Process` and `std.sys.Net` have `kill(pid, 0)` and `connect`, but no liveness or port probe.
+- Engine API paths interpolate Docker's own ids directly, not through `std.url"..."`, which adds `std.Malformed` to every call; user-supplied values (image references, build tags, filters) go through `std.url.encode_component`.
+- `image_ref`, `progress_result`, `demux` and `message_of` are Docker-specific; Blood has no Docker image reference, progress stream or log-frame parser.
+
 ## Maintenance routine
 
 `.factory/MAINTENANCE.md`, run by a scheduled routine.
