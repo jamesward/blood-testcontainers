@@ -53,8 +53,9 @@ pub service testcontainers.Engine default testcontainers.Engine.Live {
 pub fn testcontainers.socket_path(docker_host: Option<str>) -> str fails { testcontainers.Error } {
     let .Some(host) = docker_host else { return "/var/run/docker.sock" }
     if host.is_empty() { return "/var/run/docker.sock" }
-    if host.starts_with("unix://") { return host[7..host.len()].clone() }
-    fail .Unavailable { detail: "unsupported DOCKER_HOST ${host}: only unix:// sockets are supported" }
+    std.text.strip_prefix(host, "unix://") catch {
+        NotFound => fail .Unavailable { detail: "unsupported DOCKER_HOST ${host}: only unix:// sockets are supported" },
+    }
 }
 
 /// The daemon on this machine, over its Unix socket.

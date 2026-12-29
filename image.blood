@@ -21,7 +21,9 @@ pub fn testcontainers.image_ref(image: str) -> str {
 
 /// Whether `image` is present locally.
 pub fn testcontainers.image_exists(image: str) -> bool needs { testcontainers.Engine } fails { testcontainers.Error } {
-    let r = testcontainers.Engine.call(testcontainers.Call { method: .Get, path: "/images/${testcontainers.image_ref(image)}/json" })?
+    let name = ""
+    std.url.encode_component(mut name, testcontainers.image_ref(image))
+    let r = testcontainers.Engine.call(testcontainers.Call { method: .Get, path: "/images/${name}/json" })?
     if r.status == 404 { return false }
     if r.status >= 400 { fail .Api { status: r.status, message: message_of(r.body) } }
     true
@@ -30,7 +32,7 @@ pub fn testcontainers.image_exists(image: str) -> bool needs { testcontainers.En
 /// Pulls `image` (with `:latest` when it has no tag) from its registry.
 pub fn testcontainers.pull(image: str) needs { testcontainers.Engine } fails { testcontainers.Error } {
     let q = ""
-    std.enc.push_percent(mut q, testcontainers.image_ref(image), .Component)
+    std.url.encode_component(mut q, testcontainers.image_ref(image))
     let r = send(testcontainers.Call { method: .Post, path: "/images/create?fromImage=${q}", timeout_ms: 600_000 })?
     let _ = testcontainers.progress_result(r.body)?
 }
@@ -40,7 +42,7 @@ pub fn testcontainers.pull(image: str) needs { testcontainers.Engine } fails { t
 pub fn testcontainers.build(tag: str, context: Vec<testcontainers.File>) -> str needs { testcontainers.Engine } fails { testcontainers.Error } {
     let archive = tar_of(context)?
     let q = ""
-    std.enc.push_percent(mut q, tag, .Component)
+    std.url.encode_component(mut q, tag)
     let r = send(testcontainers.Call { method: .Post, path: "/build?t=${q}&rm=1&forcerm=1", body: .Tar(archive), timeout_ms: 1_200_000 })?
     testcontainers.progress_result(r.body)?
 }
