@@ -24,7 +24,7 @@ Follow the `zen-of-projects` Skill (its "Blood Projects" section); this file rec
 
 ## Exceptions
 
-What stays here although Blood 0.0.29's `std` or `pkg/*` covers part of it (compared with all of `std.sig` and `pkg.sig`):
+What stays here although Blood 0.0.30's `std` or `pkg/*` covers part of it (compared with all of `std.sig` and `pkg.sig`):
 
 - `testcontainers.Engine`, `Call`, `Body` and `Reply` stay instead of `http.Client` and its request and response types: `http.Client` has no Unix-socket layer, and providing one for Docker would also capture the `http.Client` calls of the code under test.
 - `testcontainers.ExecResult` stays instead of `std.sys.Output`: Docker reports an `i64` exit code without a signal, where `std.sys.Exit` holds a `u8`, and `timed_out`/`elapsed_ms` don't apply.
