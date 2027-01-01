@@ -75,16 +75,16 @@ test "demux treats unframed output as stdout" {
 test "create_body publishes ports on loopback and labels the process" {
     let spec = testcontainers.Spec { image: "nginx", ports: [80], env: ["A=1"] }
     let body = std.json.encode(testcontainers.create_body(spec, 42))
-    assert body.contains("\"Labels\":{\"org.testcontainers\":\"true\",\"org.testcontainers.blood.pid\":\"42\"}")
-    assert body.contains("\"ExposedPorts\":{\"80/tcp\":{}}")
-    assert body.contains("\"PortBindings\":{\"80/tcp\":[{\"HostIp\":\"127.0.0.1\",\"HostPort\":\"\"}]}")
-    assert body.contains("\"Env\":[\"A=1\"]")
+    std.test.assert_contains("body", body, "\"Labels\":{\"org.testcontainers\":\"true\",\"org.testcontainers.blood.pid\":\"42\"}")
+    std.test.assert_contains("body", body, "\"ExposedPorts\":{\"80/tcp\":{}}")
+    std.test.assert_contains("body", body, "\"PortBindings\":{\"80/tcp\":[{\"HostIp\":\"127.0.0.1\",\"HostPort\":\"\"}]}")
+    std.test.assert_contains("body", body, "\"Env\":[\"A=1\"]")
 }
 
 test "create_body on the host network publishes nothing" {
     let spec = testcontainers.Spec { image: "nginx", ports: [80], network: .Host }
     let body = std.json.encode(testcontainers.create_body(spec, 42))
-    assert body.contains("\"HostConfig\":{\"NetworkMode\":\"host\"}")
+    std.test.assert_contains("body", body, "\"HostConfig\":{\"NetworkMode\":\"host\"}")
     assert !body.contains("ExposedPorts")
 }
 
@@ -97,8 +97,8 @@ test "progress_result fails on an error line and keeps the log" {
     let body = "{\"stream\":\"Step 1/2 : RUN false\\n\"}\n{\"errorDetail\":{\"code\":1},\"error\":\"The command returned a non-zero code: 1\"}\n"
     let r = try testcontainers.progress_result(std.bytes.of_str(body))
     let .Err(testcontainers.Error.Protocol { detail }) = r else { return assert false }
-    assert detail.contains("non-zero code")
-    assert detail.contains("RUN false")
+    std.test.assert_contains("detail", detail, "non-zero code")
+    std.test.assert_contains("detail", detail, "RUN false")
 }
 
 test "start creates, starts and maps the published port" {
@@ -108,10 +108,10 @@ test "start creates, starts and maps the published port" {
         assert c.host_port(80)? == 49153
         assert (try c.host_port(81)) is .Err(testcontainers.Error.NoPort { port: 81 })
         let log = calls()
-        assert log.contains("DELETE /containers/old?force=1&v=1")
-        assert log.contains("GET /images/nginx%3Alatest/json")
-        assert log.contains("POST /containers/create")
-        assert log.contains("POST /containers/c1/start")
+        std.test.assert_contains("log", log, "DELETE /containers/old?force=1&v=1")
+        std.test.assert_contains("log", log, "GET /images/nginx%3Alatest/json")
+        std.test.assert_contains("log", log, "POST /containers/create")
+        std.test.assert_contains("log", log, "POST /containers/c1/start")
     }
 }
 

@@ -58,7 +58,7 @@ test "live: a build error carries the failing step" {
             testcontainers.File { path: "Dockerfile", text: "FROM ${ALPINE}\nRUN exit 5\n" },
         ])
         let .Err(testcontainers.Error.Protocol { detail }) = r else { return assert false }
-        assert detail.contains("exit 5")
+        std.test.assert_contains("detail", detail, "exit 5")
     }
 }
 

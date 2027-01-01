@@ -24,14 +24,14 @@ Follow the `zen-of-projects` Skill (its "Blood Projects" section); this file rec
 
 ## Exceptions
 
-What stays here although Blood 0.0.28's `std` or `pkg/*` covers part of it (compared with all of `std.sig` and `pkg.sig`):
+What stays here although Blood 0.0.29's `std` or `pkg/*` covers part of it (compared with all of `std.sig` and `pkg.sig`):
 
 - `testcontainers.Engine`, `Call`, `Body` and `Reply` stay instead of `http.Client` and its request and response types: `http.Client` has no Unix-socket layer, and providing one for Docker would also capture the `http.Client` calls of the code under test.
 - `testcontainers.ExecResult` stays instead of `std.sys.Output`: Docker reports an `i64` exit code without a signal, where `std.sys.Exit` holds a `u8`, and `timed_out`/`elapsed_ms` don't apply.
 - `testcontainers.File` and `tar_of` stay: `pkg/tar` writes entries from a `tar.Header` and bytes, and has no in-memory file list to archive.
-- `wait_log` and `wait_port` poll every 200 ms in their own loop instead of `schedule.retry_with`: they stop early when the container exits, which a retry schedule would need closures and the same checks for.
+- `wait_log` and `wait_port` poll every 200 ms in their own loop instead of `schedule.retry_with`: they stop early when the container exits, which a retry schedule would need closures and the same checks for. `std.test.wait_until` (0.0.29) is the same poll loop, but it's test support in `std.test` and returns only `bool`, so the exit and timeout errors would still need a closure around the same checks.
 - `process_alive` and `port_open` stay: `std.sys.Process` and `std.sys.Net` have `kill(pid, 0)` and `connect`, but no liveness or port probe.
-- Engine API paths interpolate Docker's own ids directly, not through `std.url"..."`, which adds `std.Malformed` to every call; user-supplied values (image references, build tags, filters) go through `std.url.encode_component`.
+- Engine API paths interpolate Docker's own ids directly, not through `std.url"..."`, which adds `std.Malformed` to every call; user-supplied values (image references, build tags, filters) go through `std.url.encode_component`. `std.url.QueryParams` (0.0.29) isn't used for the fixed query strings: its default `.Form` encoding writes `+` for a space, and with `.Percent` it gives the same bytes as `encode_component` for more code.
 - `image_ref`, `progress_result`, `demux` and `message_of` are Docker-specific; Blood has no Docker image reference, progress stream or log-frame parser.
 
 ## Maintenance routine
