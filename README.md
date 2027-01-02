@@ -47,7 +47,7 @@ The library needs Blood (the version `package.blood` pins) and a Docker Engine (
 test "a container's output and exit code" {
     provide { std.sys.Host, testcontainers.Engine.Live } {
         if !testcontainers.should_run()? { return }
-        let spec = testcontainers.Spec { image: "alpine:3.20", cmd: ["sh", "-c", "echo out; echo err >&2; exit 3"] }
+        let spec = testcontainers.Spec { image: "alpine:3.25", cmd: ["sh", "-c", "echo out; echo err >&2; exit 3"] }
         let (code, logs) = testcontainers.with_container(spec) { c => (c.wait(60_000)?, c.logs()?) }?
         assert code == 3
         assert logs == testcontainers.Logs { stdout: "out\n", stderr: "err\n" }
@@ -92,7 +92,7 @@ test "a published port" {
     provide { std.sys.Host, testcontainers.Engine.Live } {
         if !testcontainers.should_run()? { return }
         let script = "echo ready; exec nc -lk -p 8080 -e printf hello"
-        let spec = testcontainers.Spec { image: "alpine:3.20", cmd: ["sh", "-c", script], ports: [8080], wait: .Log { text: "ready" } }
+        let spec = testcontainers.Spec { image: "alpine:3.25", cmd: ["sh", "-c", script], ports: [8080], wait: .Log { text: "ready" } }
         let got = testcontainers.with_container(spec) { c => read_port(c.host_port(8080)?)? }?
         assert got == "hello"
     }
@@ -117,7 +117,7 @@ image id.
 
 ```blood
 let id = testcontainers.build("my-test-image:latest", [
-    testcontainers.File { path: "Dockerfile", text: "FROM alpine:3.20\nCOPY greeting.txt /greeting.txt\nCMD [\"cat\", \"/greeting.txt\"]\n" },
+    testcontainers.File { path: "Dockerfile", text: "FROM alpine:3.25\nCOPY greeting.txt /greeting.txt\nCMD [\"cat\", \"/greeting.txt\"]\n" },
     testcontainers.File { path: "greeting.txt", text: "built\n" },
 ])?
 let spec = testcontainers.Spec { image: "my-test-image:latest", pull: .Never }
@@ -163,7 +163,7 @@ blood test            # unit tests, plus live tests when Docker answers
 blood check && blood lint
 ```
 
-The live tests (`live_tests.blood`) pull `alpine:3.20`, and build two images tagged
+The live tests (`live_tests.blood`) pull `alpine:3.25`, and build two images tagged
 `blood-testcontainers-test` and `blood-testcontainers-broken`. CI
 (`.github/workflows/test.yml`) installs the Blood that `package.blood` pins and runs all
 of them against the runner's Docker daemon.

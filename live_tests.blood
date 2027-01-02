@@ -2,7 +2,7 @@
 /// answers, so `blood test` stays green on machines without Docker.
 namespace testcontainers
 
-const ALPINE: str = "alpine:3.20"
+const ALPINE: str = "alpine:3.25"
 
 test "live: a container's output is split by stream and its exit code is returned" {
     provide { std.sys.Host, testcontainers.Engine.Live } {

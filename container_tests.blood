@@ -43,7 +43,7 @@ test "socket_path reads unix DOCKER_HOST and refuses other schemes" {
 
 test "image_ref adds latest only when there's no tag or digest" {
     assert testcontainers.image_ref("alpine") == "alpine:latest"
-    assert testcontainers.image_ref("alpine:3.20") == "alpine:3.20"
+    assert testcontainers.image_ref("alpine:3.25") == "alpine:3.25"
     assert testcontainers.image_ref("localhost:5000/team/app") == "localhost:5000/team/app:latest"
     assert testcontainers.image_ref("localhost:5000/team/app:v1") == "localhost:5000/team/app:v1"
     assert testcontainers.image_ref("alpine@sha256:abc") == "alpine@sha256:abc"
